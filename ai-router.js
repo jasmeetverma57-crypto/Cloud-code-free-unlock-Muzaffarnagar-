@@ -3,10 +3,6 @@
  * ULTRA PRO AI
  * AI Router + Provider Fallback
  * Node.js 20+
- *
- * Gemini: Disabled
- * Groq: Disabled
- * Provider: OpenRouter
  */
 
 import {
@@ -14,27 +10,15 @@ import {
   getFallbackStatus
 } from "./provider-fallback.js";
 
-// ==========================================
-// ROUTER CONFIG
-// ==========================================
-
 const CONFIG = {
   provider: "openrouter",
   maxTokens: 1500,
   temperature: 0.7
 };
 
-// ==========================================
-// MESSAGE VALIDATION
-// ==========================================
-
 function validateMessages(messages) {
-  if (!Array.isArray(messages)) {
-    throw new Error("Messages must be an array");
-  }
-
-  if (messages.length === 0) {
-    throw new Error("Messages cannot be empty");
+  if (!Array.isArray(messages) || messages.length === 0) {
+    throw new Error("Messages must be a non-empty array");
   }
 
   if (messages.length > 50) {
@@ -45,39 +29,24 @@ function validateMessages(messages) {
     if (
       !message ||
       !["system", "user", "assistant"].includes(message.role) ||
-      typeof message.content !== "string"
+      typeof message.content !== "string" ||
+      message.content.length > 12000
     ) {
       throw new Error("Invalid message format");
-    }
-
-    if (message.content.length > 12000) {
-      throw new Error("Message is too long");
     }
   }
 
   return messages;
 }
 
-// ==========================================
-// AI GENERATION
-// ==========================================
-
 export async function generateAI(messages, options = {}) {
   const validatedMessages = validateMessages(messages);
 
-  const result = await generateWithFallback(
-    validatedMessages,
-    {
-      temperature:
-        options.temperature ?? CONFIG.temperature,
-
-      maxTokens:
-        options.maxTokens ?? CONFIG.maxTokens,
-
-      timeout:
-        options.timeout ?? 60000
-    }
-  );
+  const result = await generateWithFallback(validatedMessages, {
+    temperature: options.temperature ?? CONFIG.temperature,
+    maxTokens: options.maxTokens ?? CONFIG.maxTokens,
+    timeout: options.timeout ?? 60000
+  });
 
   return {
     success: true,
@@ -88,24 +57,15 @@ export async function generateAI(messages, options = {}) {
   };
 }
 
-// ==========================================
-// ROUTER STATUS
-// ==========================================
-
 export function getRouterStatus() {
   return {
     router: "Ultra Pro AI",
     provider: CONFIG.provider,
     fallback: getFallbackStatus(),
-    configured:
-      Boolean(process.env.OPENROUTER_API_KEY),
+    configured: Boolean(process.env.OPENROUTER_API_KEY),
     status: "ready"
   };
 }
-
-// ==========================================
-// DEFAULT EXPORT
-// ==========================================
 
 export default {
   generateAI,
