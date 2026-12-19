@@ -1,0 +1,17 @@
+
+{
+  "name": "ultra-pro-ai-mcp",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "description": "Ultra Pro AI MCP Cloud Server",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "latest",
+    "express": "latest",
+    "cors": "latest"
+  }
+}
