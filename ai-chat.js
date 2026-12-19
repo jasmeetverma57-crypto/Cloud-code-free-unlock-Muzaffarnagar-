@@ -1,9 +1,13 @@
 
-import { generateAI, getRouterStatus } from "./ai-router.js";
+import {
+  generateAI,
+  getRouterStatus
+} from "./ai-router.js";
 
 const SYSTEM_PROMPT = `
-You are Ultra Pro AI, a helpful and intelligent AI assistant.
-Give accurate, clear, practical answers.
+You are Ultra Pro AI.
+Give helpful, accurate and practical answers.
+Use clear language.
 Never invent facts or claim actions you did not perform.
 Protect user privacy and API keys.
 `;
@@ -15,36 +19,23 @@ export async function chat(input = {}) {
       ? [{ role: "user", content: input.message }]
       : [];
 
-  if (!messages.length) {
-    throw new Error("Messages or message are required.");
+  if (messages.length === 0) {
+    throw new Error("A message is required.");
   }
-
-  const safeMessages = messages.map((message) => {
-    if (
-      !message ||
-      !["system", "user", "assistant"].includes(message.role) ||
-      typeof message.content !== "string"
-    ) {
-      throw new Error("Invalid message format.");
-    }
-
-    return {
-      role: message.role,
-      content: message.content.slice(0, 12000)
-    };
-  });
 
   const conversation = [
     { role: "system", content: SYSTEM_PROMPT },
-    ...safeMessages.filter((m) => m.role !== "system")
+    ...messages.filter(m => m.role !== "system")
   ];
 
   const result = await generateAI(conversation);
 
   return {
     success: true,
-    reply: result.text ?? result.content ?? String(result),
-    model: result.model ?? "openrouter/free"
+    reply: result.answer,
+    provider: result.provider,
+    model: result.model,
+    usage: result.usage
   };
 }
 
