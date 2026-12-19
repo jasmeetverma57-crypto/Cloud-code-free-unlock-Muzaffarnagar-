@@ -1,162 +1,113 @@
 
 /**
- * ULTRA PRO AI - SMART AI ROUTER
- * OpenRouter LLM Integration
+ * ULTRA PRO AI
+ * AI Router + Provider Fallback
  * Node.js 20+
  *
- * Features:
- * - OpenRouter API connection
- * - Multiple model fallback
- * - Automatic retry
- * - Timeout protection
- * - Rate limit handling
- * - Secure API key via environment variable
+ * Gemini: Disabled
+ * Groq: Disabled
+ * Provider: OpenRouter
  */
 
-import https from "node:https";
+import {
+  generateWithFallback,
+  getFallbackStatus
+} from "./provider-fallback.js";
+
+// ==========================================
+// ROUTER CONFIG
+// ==========================================
 
 const CONFIG = {
   provider: "openrouter",
-  apiUrl: "https://openrouter.ai/api/v1/chat/completions",
-  timeout: 60000,
-  maxRetries: 2,
-
-  // Models in fallback order
-  models: [
-    "openrouter/free"
-  ]
+  maxTokens: 1500,
+  temperature: 0.7
 };
 
-const sleep = (ms) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
-function getApiKey() {
-  const key = process.env.OPENROUTER_API_KEY;
-
-  if (!key) {
-    throw new Error(
-      "OPENROUTER_API_KEY missing in server environment"
-    );
-  }
-
-  return key.trim();
-}
+// ==========================================
+// MESSAGE VALIDATION
+// ==========================================
 
 function validateMessages(messages) {
-  if (!Array.isArray(messages) || messages.length === 0) {
-    throw new Error("Messages must be a non-empty array");
+  if (!Array.isArray(messages)) {
+    throw new Error("Messages must be an array");
+  }
+
+  if (messages.length === 0) {
+    throw new Error("Messages cannot be empty");
+  }
+
+  if (messages.length > 50) {
+    throw new Error("Maximum 50 messages allowed");
   }
 
   for (const message of messages) {
     if (
       !message ||
-      typeof message.content !== "string" ||
-      !["system", "user", "assistant"].includes(message.role)
+      !["system", "user", "assistant"].includes(message.role) ||
+      typeof message.content !== "string"
     ) {
-      throw new Error("Invalid chat message format");
+      throw new Error("Invalid message format");
+    }
+
+    if (message.content.length > 12000) {
+      throw new Error("Message is too long");
     }
   }
 
   return messages;
 }
 
-async function requestModel(model, messages, options = {}) {
-  const controller = new AbortController();
-
-  const timer = setTimeout(
-    () => controller.abort(),
-    CONFIG.timeout
-  );
-
-  try {
-    const response = await fetch(CONFIG.apiUrl, {
-      method: "POST",
-      signal: controller.signal,
-
-      headers: {
-        "Authorization": `Bearer ${getApiKey()}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": process.env.APP_URL || "https://github.com",
-        "X-Title": "Ultra Pro AI"
-      },
-
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature: options.temperature ?? 0.7,
-        max_tokens: options.maxTokens ?? 1200
-      })
-    });
-
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      const error = new Error(
-        data?.error?.message || `Provider error ${response.status}`
-      );
-
-      error.status = response.status;
-      throw error;
-    }
-
-    const answer = data?.choices?.[0]?.message?.content;
-
-    if (typeof answer !== "string" || !answer.trim()) {
-      throw new Error("Provider returned an empty answer");
-    }
-
-    return {
-      success: true,
-      provider: CONFIG.provider,
-      model,
-      answer: answer.trim(),
-      usage: data.usage || null
-    };
-
-  } finally {
-    clearTimeout(timer);
-  }
-}
+// ==========================================
+// AI GENERATION
+// ==========================================
 
 export async function generateAI(messages, options = {}) {
-  validateMessages(messages);
+  const validatedMessages = validateMessages(messages);
 
-  let lastError;
+  const result = await generateWithFallback(
+    validatedMessages,
+    {
+      temperature:
+        options.temperature ?? CONFIG.temperature,
 
-  for (const model of CONFIG.models) {
-    for (let attempt = 0; attempt <= CONFIG.maxRetries; attempt++) {
-      try {
-        return await requestModel(model, messages, options);
+      maxTokens:
+        options.maxTokens ?? CONFIG.maxTokens,
 
-      } catch (error) {
-        lastError = error;
-
-        // Don't retry authentication or invalid request errors
-        if (
-          error.status === 401 ||
-          error.status === 403 ||
-          error.status === 400
-        ) {
-          throw error;
-        }
-
-        if (attempt < CONFIG.maxRetries) {
-          await sleep(1000 * (attempt + 1));
-        }
-      }
+      timeout:
+        options.timeout ?? 60000
     }
-  }
-
-  throw new Error(
-    `All AI attempts failed: ${lastError?.message || "Unknown error"}`
   );
+
+  return {
+    success: true,
+    provider: result.provider,
+    model: result.model,
+    answer: result.answer,
+    usage: result.usage || null
+  };
 }
+
+// ==========================================
+// ROUTER STATUS
+// ==========================================
 
 export function getRouterStatus() {
   return {
+    router: "Ultra Pro AI",
     provider: CONFIG.provider,
-    configured: Boolean(process.env.OPENROUTER_API_KEY),
-    models: CONFIG.models,
+    fallback: getFallbackStatus(),
+    configured:
+      Boolean(process.env.OPENROUTER_API_KEY),
     status: "ready"
   };
 }
+
+// ==========================================
+// DEFAULT EXPORT
+// ==========================================
+
+export default {
+  generateAI,
+  getRouterStatus
+};
