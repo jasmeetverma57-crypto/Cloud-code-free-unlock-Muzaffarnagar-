@@ -3,7 +3,7 @@
  * Node.js 20+
  *
  * Express + MCP + AI Chat + OpenRouter
- * Remote Config + Authentication + Rate Limiting
+ * Remote Config + Authentication + Rate Limiting (built-in)
  */
 
 import express from "express";
@@ -17,10 +17,81 @@ import { z } from "zod";
 import { chat, chatStatus } from "./ai-chat.js";
 import { getPublicConfig } from "./app-config.js";
 
-import {
-  generalRateLimiter,
-  aiRateLimiter
-} from "./rate-limiter.js";
+// ==========================================
+// RATE LIMITER (built-in)
+// In-memory: server restart par reset ho jata hai.
+// ==========================================
+
+const WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS || 60000);
+const MAX_REQUESTS = Number(process.env.RATE_LIMIT_MAX || 20);
+const MAX_AI_REQUESTS = Number(process.env.AI_RATE_LIMIT_MAX || 5);
+
+const rateClients = new Map();
+
+function getClientKey(req) {
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
+
+function createRateLimiter(options = {}) {
+  const maxRequests = options.maxRequests || MAX_REQUESTS;
+  const windowMs = options.windowMs || WINDOW_MS;
+
+  return function rateLimiter(req, res, next) {
+    const now = Date.now();
+    const key = `${options.name || "general"}:${getClientKey(req)}`;
+
+    let record = rateClients.get(key);
+
+    if (!record || now - record.start >= windowMs) {
+      record = { start: now, count: 0 };
+      rateClients.set(key, record);
+    }
+
+    record.count++;
+
+    if (record.count > maxRequests) {
+      const retryAfter = Math.ceil((windowMs - (now - record.start)) / 1000);
+
+      res.setHeader("Retry-After", String(Math.max(1, retryAfter)));
+
+      return res.status(429).json({
+        success: false,
+        error: "Too many requests",
+        retryAfterSeconds: retryAfter
+      });
+    }
+
+    res.setHeader("X-RateLimit-Limit", String(maxRequests));
+    res.setHeader(
+      "X-RateLimit-Remaining",
+      String(Math.max(0, maxRequests - record.count))
+    );
+
+    next();
+  };
+}
+
+const generalRateLimiter = createRateLimiter({
+  name: "general",
+  maxRequests: MAX_REQUESTS,
+  windowMs: WINDOW_MS
+});
+
+const aiRateLimiter = createRateLimiter({
+  name: "ai",
+  maxRequests: MAX_AI_REQUESTS,
+  windowMs: WINDOW_MS
+});
+
+// Purane records saaf karta rehta hai taaki memory na bhare
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, record] of rateClients) {
+    if (now - record.start >= WINDOW_MS) {
+      rateClients.delete(key);
+    }
+  }
+}, WINDOW_MS).unref();
 
 // ==========================================
 // CORE CONFIGURATION
@@ -29,11 +100,9 @@ import {
 const APP_NAME = "Ultra Pro AI";
 const APP_VERSION = "1.0.0";
 
-const CONFIG_VERSION =
-  process.env.CONFIG_VERSION || "1.0.0";
+const CONFIG_VERSION = process.env.CONFIG_VERSION || "1.0.0";
 
-const PORT =
-  Number(process.env.PORT) || 10000;
+const PORT = Number(process.env.PORT) || 10000;
 
 const app = express();
 
@@ -45,30 +114,31 @@ app.set("trust proxy", 1);
 // ==========================================
 
 const allowedOrigins = process.env.CORS_ORIGINS
-  ? process.env.CORS_ORIGINS.split(",").map(x => x.trim())
+  ? process.env.CORS_ORIGINS.split(",").map((x) => x.trim())
   : "*";
 
-app.use(cors({
-  origin: allowedOrigins,
-  methods: ["GET", "POST", "DELETE", "OPTIONS"],
-  allowedHeaders: [
-    "Content-Type",
-    "Authorization",
-    "Accept",
-    "MCP-Protocol-Version",
-    "MCP-Session-Id",
-    "Last-Event-ID"
-  ],
-  exposedHeaders: [
-    "MCP-Session-Id",
-    "MCP-Protocol-Version"
-  ]
-}));
+app.use(
+  cors({
+    origin: allowedOrigins,
+    methods: ["GET", "POST", "DELETE", "OPTIONS"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "Accept",
+      "MCP-Protocol-Version",
+      "MCP-Session-Id",
+      "Last-Event-ID"
+    ],
+    exposedHeaders: ["MCP-Session-Id", "MCP-Protocol-Version"]
+  })
+);
 
-app.use(express.json({
-  limit: "1mb",
-  strict: true
-}));
+app.use(
+  express.json({
+    limit: "1mb",
+    strict: true
+  })
+);
 
 // ==========================================
 // AUTHENTICATION
@@ -84,20 +154,16 @@ function requireApiToken(req, res, next) {
     });
   }
 
-  const authorization =
-    req.get("authorization") || "";
+  const authorization = req.get("authorization") || "";
 
-  const provided =
-    authorization.startsWith("Bearer ")
-      ? authorization.slice(7).trim()
-      : "";
+  const provided = authorization.startsWith("Bearer ")
+    ? authorization.slice(7).trim()
+    : "";
 
   const a = Buffer.from(provided);
   const b = Buffer.from(expected);
 
-  const valid =
-    a.length === b.length &&
-    timingSafeEqual(a, b);
+  const valid = a.length === b.length && timingSafeEqual(a, b);
 
   if (!valid) {
     return res.status(401).json({
@@ -124,12 +190,9 @@ function getEnabledFeatures() {
     "local_ai_bridge"
   ];
 
-  return (
-    process.env.ENABLED_FEATURES ||
-    defaults.join(",")
-  )
+  return (process.env.ENABLED_FEATURES || defaults.join(","))
     .split(",")
-    .map(x => x.trim())
+    .map((x) => x.trim())
     .filter(Boolean);
 }
 
@@ -182,16 +245,22 @@ function createMcpServer() {
       inputSchema: {}
     },
     async () => ({
-      content: [{
-        type: "text",
-        text: JSON.stringify({
-          status: "ONLINE",
-          name: APP_NAME,
-          version: APP_VERSION,
-          uptimeSeconds: Math.floor(process.uptime()),
-          timestamp: new Date().toISOString()
-        }, null, 2)
-      }]
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              status: "ONLINE",
+              name: APP_NAME,
+              version: APP_VERSION,
+              uptimeSeconds: Math.floor(process.uptime()),
+              timestamp: new Date().toISOString()
+            },
+            null,
+            2
+          )
+        }
+      ]
     })
   );
 
@@ -202,10 +271,12 @@ function createMcpServer() {
       inputSchema: {}
     },
     async () => ({
-      content: [{
-        type: "text",
-        text: JSON.stringify(getAppConfig(), null, 2)
-      }]
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(getAppConfig(), null, 2)
+        }
+      ]
     })
   );
 
@@ -216,13 +287,19 @@ function createMcpServer() {
       inputSchema: {}
     },
     async () => ({
-      content: [{
-        type: "text",
-        text: JSON.stringify({
-          features: getEnabledFeatures(),
-          configVersion: CONFIG_VERSION
-        }, null, 2)
-      }]
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              features: getEnabledFeatures(),
+              configVersion: CONFIG_VERSION
+            },
+            null,
+            2
+          )
+        }
+      ]
     })
   );
 
@@ -235,17 +312,23 @@ function createMcpServer() {
       }
     },
     async ({ appVersion }) => ({
-      content: [{
-        type: "text",
-        text: JSON.stringify({
-          clientAppVersion: appVersion,
-          cloudVersion: APP_VERSION,
-          configVersion: CONFIG_VERSION,
-          remoteConfigAvailable: true,
-          nativeUpdateRequired: "Compatibility check required",
-          note: "Native Android code changes require an app update."
-        }, null, 2)
-      }]
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              clientAppVersion: appVersion,
+              cloudVersion: APP_VERSION,
+              configVersion: CONFIG_VERSION,
+              remoteConfigAvailable: true,
+              nativeUpdateRequired: "Compatibility check required",
+              note: "Native Android code changes require an app update."
+            },
+            null,
+            2
+          )
+        }
+      ]
     })
   );
 
@@ -258,14 +341,20 @@ function createMcpServer() {
       }
     },
     async ({ message }) => ({
-      content: [{
-        type: "text",
-        text: JSON.stringify({
-          connected: true,
-          receivedMessage: message,
-          timestamp: new Date().toISOString()
-        }, null, 2)
-      }]
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              connected: true,
+              receivedMessage: message,
+              timestamp: new Date().toISOString()
+            },
+            null,
+            2
+          )
+        }
+      ]
     })
   );
 
@@ -276,10 +365,12 @@ function createMcpServer() {
       inputSchema: {}
     },
     async () => ({
-      content: [{
-        type: "text",
-        text: JSON.stringify(chatStatus(), null, 2)
-      }]
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(chatStatus(), null, 2)
+        }
+      ]
     })
   );
 
@@ -292,11 +383,13 @@ function createMcpServer() {
       mimeType: "application/json"
     },
     async (uri) => ({
-      contents: [{
-        uri: uri.href,
-        mimeType: "application/json",
-        text: JSON.stringify(getAppConfig(), null, 2)
-      }]
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "application/json",
+          text: JSON.stringify(getAppConfig(), null, 2)
+        }
+      ]
     })
   );
 
@@ -376,81 +469,59 @@ app.get("/api/chat/status", (req, res) => {
 // AI CHAT - STRICTER LIMIT
 // ==========================================
 
-app.post(
-  "/api/chat",
-  aiRateLimiter,
-  async (req, res) => {
-    try {
-      const result = await chat(req.body);
-      res.json(result);
+app.post("/api/chat", aiRateLimiter, async (req, res) => {
+  try {
+    const result = await chat(req.body);
+    res.json(result);
+  } catch (error) {
+    console.error("AI Chat Error:", error.message);
 
-    } catch (error) {
-      console.error(
-        "AI Chat Error:",
-        error.message
-      );
-
-      res.status(502).json({
-        success: false,
-        error: "AI request failed",
-        message: "Check provider configuration and logs."
-      });
-    }
+    res.status(502).json({
+      success: false,
+      error: "AI request failed",
+      message: "Check provider configuration and logs."
+    });
   }
-);
+});
 
 // ==========================================
 // MCP ENDPOINT
 // ==========================================
 
-app.post(
-  "/mcp",
-  requireApiToken,
-  generalRateLimiter,
-  async (req, res) => {
-    const mcpServer = createMcpServer();
+app.post("/mcp", requireApiToken, generalRateLimiter, async (req, res) => {
+  const mcpServer = createMcpServer();
 
-    const transport =
-      new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined
-      });
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: undefined
+  });
 
-    try {
-      await mcpServer.connect(transport);
+  try {
+    await mcpServer.connect(transport);
 
-      await transport.handleRequest(
-        req,
-        res,
-        req.body
-      );
+    await transport.handleRequest(req, res, req.body);
 
-      res.on("close", () => {
-        void transport.close().catch(() => {});
-        void mcpServer.close().catch(() => {});
-      });
-
-    } catch (error) {
-      console.error(
-        "MCP request error:",
-        error.message
-      );
-
+    res.on("close", () => {
       void transport.close().catch(() => {});
       void mcpServer.close().catch(() => {});
+    });
+  } catch (error) {
+    console.error("MCP request error:", error.message);
 
-      if (!res.headersSent) {
-        res.status(500).json({
-          jsonrpc: "2.0",
-          error: {
-            code: -32603,
-            message: "Internal server error"
-          },
-          id: null
-        });
-      }
+    void transport.close().catch(() => {});
+    void mcpServer.close().catch(() => {});
+
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: "2.0",
+        error: {
+          code: -32603,
+          message: "Internal server error"
+        },
+        id: null
+      });
     }
   }
-);
+});
 
 // MCP GET
 
@@ -487,10 +558,7 @@ app.use((req, res) => {
 // ==========================================
 
 app.use((error, req, res, next) => {
-  console.error(
-    "Application error:",
-    error.message
-  );
+  console.error("Application error:", error.message);
 
   if (res.headersSent) {
     return next(error);
@@ -506,29 +574,21 @@ app.use((error, req, res, next) => {
 // SERVER START
 // ==========================================
 
-const httpServer = app.listen(
-  PORT,
-  "0.0.0.0",
-  () => {
-    console.log("ULTRA PRO AI CLOUD STARTED");
-    console.log("Port:", PORT);
-    console.log("MCP:", "/mcp");
-    console.log("Health:", "/health");
-    console.log("AI Chat:", "/api/chat");
+const httpServer = app.listen(PORT, "0.0.0.0", () => {
+  console.log("ULTRA PRO AI CLOUD STARTED");
+  console.log("Port:", PORT);
+  console.log("MCP:", "/mcp");
+  console.log("Health:", "/health");
+  console.log("AI Chat:", "/api/chat");
 
-    if (!process.env.MCP_AUTH_TOKEN) {
-      console.error(
-        "SECURITY ERROR: MCP_AUTH_TOKEN missing"
-      );
-    }
-
-    if (!process.env.OPENROUTER_API_KEY) {
-      console.warn(
-        "AI WARNING: OPENROUTER_API_KEY missing"
-      );
-    }
+  if (!process.env.MCP_AUTH_TOKEN) {
+    console.error("SECURITY ERROR: MCP_AUTH_TOKEN missing");
   }
-);
+
+  if (!process.env.OPENROUTER_API_KEY) {
+    console.warn("AI WARNING: OPENROUTER_API_KEY missing");
+  }
+});
 
 // ==========================================
 // GRACEFUL SHUTDOWN
