@@ -1,19 +1,10 @@
 
 /**
- * ULTRA PRO AI - PROFESSIONAL CLOUD SERVER
+ * ULTRA PRO AI - SECURED MCP CLOUD SERVER
  * Node.js 20+
  *
- * Modules:
- * - Express 5
- * - MCP Streamable HTTP
- * - AI Chat Engine
- * - OpenRouter AI Router
- * - Dynamic Cloud Configuration
- * - Android API
- * - Bearer Authentication
- * - Health & Version Monitoring
- *
- * API KEYS MUST STAY IN RENDER ENVIRONMENT VARIABLES.
+ * Express + MCP + AI Chat + OpenRouter
+ * Remote Config + Authentication + Rate Limiting
  */
 
 import express from "express";
@@ -26,6 +17,11 @@ import { z } from "zod";
 
 import { chat, chatStatus } from "./ai-chat.js";
 import { getPublicConfig } from "./app-config.js";
+
+import {
+  generalRateLimiter,
+  aiRateLimiter
+} from "./rate-limiter.js";
 
 // ==========================================
 // CORE CONFIGURATION
@@ -46,7 +42,7 @@ app.disable("x-powered-by");
 app.set("trust proxy", 1);
 
 // ==========================================
-// CORS SECURITY
+// CORS
 // ==========================================
 
 const allowedOrigins = process.env.CORS_ORIGINS
@@ -76,16 +72,17 @@ app.use(express.json({
 }));
 
 // ==========================================
-// BEARER TOKEN AUTHENTICATION
+// AUTHENTICATION
 // ==========================================
 
 function requireApiToken(req, res, next) {
   const expected = process.env.MCP_AUTH_TOKEN;
 
-  // Allow access if authentication is not configured.
-  // Configure MCP_AUTH_TOKEN in Render for production.
   if (!expected) {
-    return next();
+    return res.status(503).json({
+      success: false,
+      error: "Server authentication is not configured"
+    });
   }
 
   const authorization =
@@ -106,8 +103,7 @@ function requireApiToken(req, res, next) {
   if (!valid) {
     return res.status(401).json({
       success: false,
-      error: "Unauthorized",
-      message: "Valid Bearer token required"
+      error: "Unauthorized"
     });
   }
 
@@ -115,7 +111,7 @@ function requireApiToken(req, res, next) {
 }
 
 // ==========================================
-// REMOTE FEATURES
+// FEATURES
 // ==========================================
 
 function getEnabledFeatures() {
@@ -139,7 +135,7 @@ function getEnabledFeatures() {
 }
 
 // ==========================================
-// MCP APP CONFIGURATION
+// APP CONFIGURATION
 // ==========================================
 
 function getAppConfig() {
@@ -171,7 +167,7 @@ function getAppConfig() {
 }
 
 // ==========================================
-// MCP SERVER FACTORY
+// MCP SERVER
 // ==========================================
 
 function createMcpServer() {
@@ -180,12 +176,10 @@ function createMcpServer() {
     version: APP_VERSION
   });
 
-  // TOOL 1: CLOUD STATUS
-
   server.registerTool(
     "get_cloud_status",
     {
-      description: "Check Ultra Pro AI cloud server status",
+      description: "Check cloud status",
       inputSchema: {}
     },
     async () => ({
@@ -202,12 +196,10 @@ function createMcpServer() {
     })
   );
 
-  // TOOL 2: APP CONFIG
-
   server.registerTool(
     "get_app_config",
     {
-      description: "Get the latest remote Android app configuration",
+      description: "Get remote app configuration",
       inputSchema: {}
     },
     async () => ({
@@ -218,12 +210,10 @@ function createMcpServer() {
     })
   );
 
-  // TOOL 3: FEATURES
-
   server.registerTool(
     "list_features",
     {
-      description: "List enabled cloud features",
+      description: "List cloud features",
       inputSchema: {}
     },
     async () => ({
@@ -237,12 +227,10 @@ function createMcpServer() {
     })
   );
 
-  // TOOL 4: VERSION CHECK
-
   server.registerTool(
     "check_app_version",
     {
-      description: "Check Android app version compatibility",
+      description: "Check app compatibility",
       inputSchema: {
         appVersion: z.string().min(1).max(40)
       }
@@ -255,19 +243,17 @@ function createMcpServer() {
           cloudVersion: APP_VERSION,
           configVersion: CONFIG_VERSION,
           remoteConfigAvailable: true,
-          nativeUpdateRequired: false,
+          nativeUpdateRequired: "Compatibility check required",
           note: "Native Android code changes require an app update."
         }, null, 2)
       }]
     })
   );
 
-  // TOOL 5: CONNECTION TEST
-
   server.registerTool(
     "connection_test",
     {
-      description: "Test communication with Ultra Pro AI cloud",
+      description: "Test cloud connection",
       inputSchema: {
         message: z.string().trim().min(1).max(2000)
       }
@@ -284,12 +270,10 @@ function createMcpServer() {
     })
   );
 
-  // TOOL 6: AI ROUTER STATUS
-
   server.registerTool(
     "get_ai_status",
     {
-      description: "Get public AI router status without revealing secrets",
+      description: "Get AI router status",
       inputSchema: {}
     },
     async () => ({
@@ -299,8 +283,6 @@ function createMcpServer() {
       }]
     })
   );
-
-  // MCP RESOURCE: APP MANIFEST
 
   server.registerResource(
     "app-manifest",
@@ -323,7 +305,7 @@ function createMcpServer() {
 }
 
 // ==========================================
-// PUBLIC HEALTH ENDPOINTS
+// PUBLIC ENDPOINTS
 // ==========================================
 
 app.get("/", (req, res) => {
@@ -331,7 +313,7 @@ app.get("/", (req, res) => {
     name: APP_NAME,
     status: "ONLINE",
     version: APP_VERSION,
-
+    mcpEndpoint: "/mcp",
     endpoints: [
       "/",
       "/health",
@@ -364,10 +346,11 @@ app.get("/version", (req, res) => {
 });
 
 // ==========================================
-// ANDROID APP API
+// PROTECTED API
 // ==========================================
 
 app.use("/api", requireApiToken);
+app.use("/api", generalRateLimiter);
 
 // APP CONFIG
 
@@ -375,7 +358,7 @@ app.get("/api/app-config", (req, res) => {
   res.json(getPublicConfig());
 });
 
-// FEATURE LIST
+// FEATURES
 
 app.get("/api/features", (req, res) => {
   res.json({
@@ -384,82 +367,93 @@ app.get("/api/features", (req, res) => {
   });
 });
 
-// AI CHAT STATUS
+// CHAT STATUS
 
 app.get("/api/chat/status", (req, res) => {
   res.json(chatStatus());
 });
 
 // ==========================================
-// AI CHAT ENDPOINT
+// AI CHAT - STRICTER LIMIT
 // ==========================================
 
-app.post("/api/chat", async (req, res) => {
-  try {
-    const result = await chat(req.body);
+app.post(
+  "/api/chat",
+  aiRateLimiter,
+  async (req, res) => {
+    try {
+      const result = await chat(req.body);
+      res.json(result);
 
-    res.json(result);
+    } catch (error) {
+      console.error(
+        "AI Chat Error:",
+        error.message
+      );
 
-  } catch (error) {
-    console.error(
-      "AI Chat Error:",
-      error.message
-    );
-
-    res.status(500).json({
-      success: false,
-      error: "AI request failed",
-      message: "Check provider configuration and server logs."
-    });
-  }
-});
-
-// ==========================================
-// MCP STREAMABLE HTTP ENDPOINT
-// ==========================================
-
-app.post("/mcp", requireApiToken, async (req, res) => {
-  const mcpServer = createMcpServer();
-
-  const transport =
-    new StreamableHTTPServerTransport({
-      sessionIdGenerator: undefined
-    });
-
-  try {
-    await mcpServer.connect(transport);
-
-    await transport.handleRequest(
-      req,
-      res,
-      req.body
-    );
-
-    res.on("close", () => {
-      void transport.close().catch(() => {});
-      void mcpServer.close().catch(() => {});
-    });
-
-  } catch (error) {
-    console.error("MCP request error:", error.message);
-
-    void transport.close().catch(() => {});
-    void mcpServer.close().catch(() => {});
-
-    if (!res.headersSent) {
-      res.status(500).json({
-        jsonrpc: "2.0",
-        error: {
-          code: -32603,
-          message: "Internal server error"
-        },
-        id: null
+      res.status(502).json({
+        success: false,
+        error: "AI request failed",
+        message: "Check provider configuration and logs."
       });
     }
   }
-});
+);
 
-// MCP GET: Stateless HTTP
+// ==========================================
+// MCP ENDPOINT
+// ==========================================
+
+app.post(
+  "/mcp",
+  requireApiToken,
+  generalRateLimiter,
+  async (req, res) => {
+    const mcpServer = createMcpServer();
+
+    const transport =
+      new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined
+      });
+
+    try {
+      await mcpServer.connect(transport);
+
+      await transport.handleRequest(
+        req,
+        res,
+        req.body
+      );
+
+      res.on("close", () => {
+        void transport.close().catch(() => {});
+        void mcpServer.close().catch(() => {});
+      });
+
+    } catch (error) {
+      console.error(
+        "MCP request error:",
+        error.message
+      );
+
+      void transport.close().catch(() => {});
+      void mcpServer.close().catch(() => {});
+
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: "2.0",
+          error: {
+            code: -32603,
+            message: "Internal server error"
+          },
+          id: null
+        });
+      }
+    }
+  }
+);
+
+// MCP GET
 
 app.get("/mcp", (req, res) => {
   res.status(405).json({
@@ -468,17 +462,17 @@ app.get("/mcp", (req, res) => {
   });
 });
 
-// MCP DELETE: Stateless HTTP
+// MCP DELETE
 
 app.delete("/mcp", (req, res) => {
   res.status(405).json({
     error: "Method not allowed",
-    message: "This server uses stateless sessions"
+    message: "Stateless server does not maintain sessions"
   });
 });
 
 // ==========================================
-// NOT FOUND HANDLER
+// 404
 // ==========================================
 
 app.use((req, res) => {
@@ -490,7 +484,7 @@ app.use((req, res) => {
 });
 
 // ==========================================
-// GLOBAL ERROR HANDLER
+// ERROR HANDLER
 // ==========================================
 
 app.use((error, req, res, next) => {
@@ -510,33 +504,28 @@ app.use((error, req, res, next) => {
 });
 
 // ==========================================
-// START SERVER
+// SERVER START
 // ==========================================
 
 const httpServer = app.listen(
   PORT,
   "0.0.0.0",
   () => {
-    console.log("-----------------------------------");
     console.log("ULTRA PRO AI CLOUD STARTED");
-    console.log("-----------------------------------");
-
     console.log("Port:", PORT);
     console.log("MCP:", "/mcp");
     console.log("Health:", "/health");
     console.log("AI Chat:", "/api/chat");
-    console.log("Config:", "/api/app-config");
-    console.log("Version:", APP_VERSION);
 
     if (!process.env.MCP_AUTH_TOKEN) {
-      console.warn(
-        "SECURITY: MCP_AUTH_TOKEN is not configured"
+      console.error(
+        "SECURITY ERROR: MCP_AUTH_TOKEN missing"
       );
     }
 
     if (!process.env.OPENROUTER_API_KEY) {
       console.warn(
-        "AI: OPENROUTER_API_KEY is not configured"
+        "AI WARNING: OPENROUTER_API_KEY missing"
       );
     }
   }
@@ -547,7 +536,7 @@ const httpServer = app.listen(
 // ==========================================
 
 function shutdown(signal) {
-  console.log("Shutdown requested:", signal);
+  console.log("Shutdown:", signal);
 
   httpServer.close(() => {
     console.log("Server closed");
